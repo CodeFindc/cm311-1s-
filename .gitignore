@@ -1,0 +1,16 @@
+# Build artifacts
+build/
+*.class
+*.dex
+*.ap_
+
+# Signing keys (never commit private keystores)
+*.jks
+*.keystore
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/
