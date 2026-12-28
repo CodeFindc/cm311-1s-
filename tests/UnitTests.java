@@ -4,11 +4,13 @@ import eu.chainfire.supersu.PerfOptimizer;
 import eu.chainfire.supersu.QrCodeGenerator;
 import eu.chainfire.supersu.RootPolicyManager;
 import eu.chainfire.supersu.UiTheme;
+import eu.chainfire.supersu.WallpaperStore;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class UnitTests {
@@ -26,7 +28,8 @@ public class UnitTests {
         testQrCodeGenerator();
         testUiThemeStylesAndModes();
         testPerfOptimizerParser();
-        System.out.println("ALL 6 UNIT TEST SUITES PASSED!");
+        testWallpaperPoolParser();
+        System.out.println("ALL 7 UNIT TEST SUITES PASSED!");
     }
 
     private static void testRootPolicyRoundTrip() {
@@ -193,10 +196,26 @@ public class UnitTests {
         check(!PerfOptimizer.isSafePackageName("bad;rm -rf /"), "malicious pkg must be rejected");
         check(Math.abs(snap.topFreqPercent - 20.0) < 0.01, "topFreqPercent should be 20%");
         String fullScript = PerfOptimizer.buildRecommendedTuneScript();
-        check(fullScript.contains("hispeed_freq") && fullScript.contains("sched_schedstats"), "CPU/sched optimizations missing");
-        check(fullScript.contains("mali_debug_level") && fullScript.contains("Mali_PP_Broadcast"), "GPU debug & 4-core IRQ balancing missing");
-        check(fullScript.contains("page-cluster") && fullScript.contains("tcp_slow_start_after_idle"), "VM/TCP optimizations missing");
+        check(fullScript.contains("target_loads") && fullScript.contains("above_hispeed_delay"), "CPU thermal tuning missing");
+        check(fullScript.contains("min_pp") && fullScript.contains("444,8bit"), "GPU dynamic PP & 8-bit HDMI missing");
+        check(!fullScript.contains("tcp_fastopen") && !fullScript.contains("tcp_tw_reuse"), "aggressive TCP flags should not be enabled");
         check(fullScript.contains("'0-3' > /dev/cpuset/top-app/cpus"), "foreground cpuset must stay unrestricted");
         System.out.println("[PASS] testPerfOptimizerParser");
+    }
+
+    private static void testWallpaperPoolParser() {
+        String sample = "{\"images\":["
+                + "{\"startdate\":\"20261229\",\"url\":\"\\/th?id=OHR.One_ZH-CN.jpg\",\"title\":\"阿尔卑斯晨光\"},"
+                + "{\"startdate\":\"20261228\",\"url\":\"https://cn.bing.com/th?id=OHR.Two_ZH-CN.jpg\",\"title\":\"冰岛极光\"},"
+                + "{\"startdate\":\"20261227\",\"url\":\"/th?id=OHR.Three_ZH-CN.jpg\",\"title\":\"京都秋枫\"}"
+                + "]}";
+        List<WallpaperStore.BingEntry> entries = WallpaperStore.parseBingEntries(sample);
+        check(entries.size() == 3, "should parse 3 bing entries, got " + entries.size());
+        check("https://cn.bing.com/th?id=OHR.One_ZH-CN.jpg".equals(entries.get(0).url), "entry 0 url mismatch: " + entries.get(0).url);
+        check("阿尔卑斯晨光".equals(entries.get(0).title), "entry 0 title mismatch");
+        check("https://cn.bing.com/th?id=OHR.Two_ZH-CN.jpg".equals(entries.get(1).url), "entry 1 url mismatch");
+        check("京都秋枫".equals(entries.get(2).title), "entry 2 title mismatch");
+        check(WallpaperStore.parseBingEntries("").isEmpty(), "empty json should yield empty list");
+        System.out.println("[PASS] testWallpaperPoolParser");
     }
 }

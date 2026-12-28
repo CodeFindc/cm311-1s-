@@ -405,52 +405,33 @@ public final class PerfOptimizer {
                 + "chmod 644 /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
                 + "echo " + TUNED_TARGET_LOADS + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
                 + "echo " + TUNED_ABOVE_HISPEED_DELAY_US + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/above_hispeed_delay 2>/dev/null; "
-                + "echo 1416000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/hispeed_freq 2>/dev/null; "
-                + "echo 80 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/go_hispeed_load 2>/dev/null; "
-                + "echo 1 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/io_is_busy 2>/dev/null; "
-                + "echo 40000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/min_sample_time 2>/dev/null; "
-                + "echo " + TUNED_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns 2>/dev/null; "
-                + "echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null";
+                + "echo " + TUNED_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns 2>/dev/null";
     }
 
     public static String buildNetworkStreamingCommands() {
+        // Conservative streaming tune: larger max buffers + disable Wi-Fi power-save sleep.
+        // Avoids aggressive TFO/tw_reuse/mtu_probing/RFS flags that can trigger TLS resets on some NAT/CDNs.
         return "echo 8388608 > /proc/sys/net/core/rmem_max 2>/dev/null; "
                 + "echo 8388608 > /proc/sys/net/core/wmem_max 2>/dev/null; "
                 + "echo 4096 > /proc/sys/net/core/netdev_max_backlog 2>/dev/null; "
                 + "echo '4096 262144 8388608' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null; "
                 + "echo '4096 131072 8388608' > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null; "
-                + "echo 1 > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null; "
-                + "echo 0 > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null; "
-                + "echo 1 > /proc/sys/net/ipv4/tcp_tw_reuse 2>/dev/null; "
-                + "echo 3 > /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null; "
-                + "echo 1 > /proc/sys/net/ipv4/tcp_no_metrics_save 2>/dev/null; "
                 + "iw wlan0 set power_save off 2>/dev/null";
     }
 
     public static String buildGpuAndIrqCommands() {
-        // Keep min_pp=1 / min_freq=0 / scale_mode=1 so Mali-450 scales dynamically without thermal throttling.
-        // Disable kernel debug/stat hot-path overhead, tune ZRAM/VM/eMMC, and balance hardware IRQs across cores 1-3.
-        // NEVER restrict top-app or foreground cpuset/threads (explicitly kept on 0-3).
+        // Safe thermal & scheduling baseline: dynamic 1-2 PP GPU scaling, unrestricted foreground threads (0-3),
+        // and clean VDEC/eMMC IRQ split without altering block schedulers, debugfs, or logd.
         return "echo 4 > /sys/class/mpgpu/max_freq 2>/dev/null; "
                 + "echo 0 > /sys/class/mpgpu/min_freq 2>/dev/null; "
                 + "echo 1 > /sys/class/mpgpu/scale_mode 2>/dev/null; "
                 + "echo 1 > /sys/class/mpgpu/min_pp 2>/dev/null; "
-                + "echo 0 > /sys/module/mali/parameters/mali_debug_level 2>/dev/null; "
-                + "echo 0 > /sys/module/lowmemorykiller/parameters/debug_level 2>/dev/null; "
-                + "echo 0 > /proc/sys/vm/page-cluster 2>/dev/null; "
-                + "echo 30 > /proc/sys/vm/swappiness 2>/dev/null; "
-                + "echo 50 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null; "
-                + "echo 10 > /proc/sys/vm/stat_interval 2>/dev/null; "
-                + "echo 0 > /sys/block/mmcblk0/queue/iostats 2>/dev/null; "
-                + "echo 2 > /sys/block/mmcblk0/queue/rq_affinity 2>/dev/null; "
-                + "echo 256 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null; "
                 + "echo '0-3' > /dev/cpuset/top-app/cpus 2>/dev/null; "
                 + "echo '0-3' > /dev/cpuset/foreground/cpus 2>/dev/null; "
                 + "echo '2-3' > /dev/cpuset/background/cpus 2>/dev/null; "
                 + "echo '1-3' > /dev/cpuset/system-background/cpus 2>/dev/null; "
-                + "for irq in $(awk '/vdec-1|rdma|osd-vsync/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 2 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
-                + "for irq in $(awk '/meson-aml-mmc|sdiohal_irq/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 4 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
-                + "for irq in $(awk '/Mali_GP$|Mali_PP_Broadcast/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 8 > /proc/irq/$irq/smp_affinity 2>/dev/null; done";
+                + "for irq in $(awk '/vdec-1/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 2 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
+                + "for irq in $(awk '/meson-aml-mmc/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 4 > /proc/irq/$irq/smp_affinity 2>/dev/null; done";
     }
 
     public static String buildProbeDisableCommands() {
@@ -491,7 +472,7 @@ public final class PerfOptimizer {
                 + "settings put global transition_animation_scale 0.5; "
                 + "settings put global animator_duration_scale 0.5; "
                 + buildSecurityCleanCommands() + "; "
-                + "echo '已启用全栈极致优化：精细控温调频 + 四核IRQ分流 + 关闭内核调试统计 + VM/eMMC/TCP加速（前台零限制）'";
+                + "echo '已启用稳健控温优化：target_loads=82 + GPU动态PP + 8-bit降温 + 8MB缓冲 + 零前台限制'";
     }
 
     public static RootPolicyManager.CommandResult applyAllRecommended() {
@@ -564,7 +545,16 @@ public final class PerfOptimizer {
                 + "    nice -n 5 cmd package compile -m speed -f $p >/dev/null 2>&1 && NEW_CNT=$((NEW_CNT + 1)); "
                 + "  fi; "
                 + "done; "
-                + "echo \"ART 全量覆盖完成：新编译 ${NEW_CNT} 个应用，已满速跳过 ${SKIP_CNT} 个\"";
+                + "for p in com.android.systemui com.droidlogic com.iflytek.xiri2.system net.sunniwell.inputmethod.swpinyin2 com.android.providers.media com.android.packageinstaller com.android.webview com.android.bluetooth com.iflytek.bt.auto net.sunniwell.app.power net.sunniwell.app.swsettings android.ext.services com.android.defcontainer; do "
+                + "  if pm path $p >/dev/null 2>&1; then "
+                + "    if dumpsys package $p 2>/dev/null | grep -Fq '[status=speed]'; then "
+                + "      SKIP_CNT=$((SKIP_CNT + 1)); "
+                + "    else "
+                + "      nice -n 10 cmd package compile -m speed -f $p >/dev/null 2>&1 && NEW_CNT=$((NEW_CNT + 1)); "
+                + "    fi; "
+                + "  fi; "
+                + "done; "
+                + "echo \"ART 全量覆盖完成：新编译 ${NEW_CNT} 个应用/系统组件，已满速跳过 ${SKIP_CNT} 个\"";
         return RootPolicyManager.execRoot(cmd, 300000L);
     }
 
@@ -626,15 +616,29 @@ public final class PerfOptimizer {
                 + "echo 80000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/min_sample_time 2>/dev/null; "
                 + "echo " + DEFAULT_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns 2>/dev/null; "
                 + "echo 1 > /proc/sys/kernel/sched_schedstats 2>/dev/null; "
+                + "echo 0 > /dev/stune/top-app/schedtune.prefer_idle 2>/dev/null; "
+                + "echo 0 > /dev/stune/top-app/schedtune.boost 2>/dev/null; "
+                + "echo 0 > /dev/stune/foreground/schedtune.prefer_idle 2>/dev/null; "
+                + "echo 0 > /dev/stune/foreground/schedtune.boost 2>/dev/null; "
+                + "echo 0 > /dev/stune/rt/schedtune.prefer_idle 2>/dev/null; "
+                + "echo 2 > /sys/module/vpu/parameters/print_level 2>/dev/null; "
+                + "echo 2 > /sys/module/encoder/parameters/encode_print_level 2>/dev/null; "
                 + "echo 2 > /sys/module/mali/parameters/mali_debug_level 2>/dev/null; "
                 + "echo 1 > /sys/module/lowmemorykiller/parameters/debug_level 2>/dev/null; "
                 + "echo 3 > /proc/sys/vm/page-cluster 2>/dev/null; "
                 + "echo 60 > /proc/sys/vm/swappiness 2>/dev/null; "
                 + "echo 100 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null; "
                 + "echo 1 > /proc/sys/vm/stat_interval 2>/dev/null; "
+                + "echo 5 > /proc/sys/vm/dirty_background_ratio 2>/dev/null; "
+                + "echo 20 > /proc/sys/vm/dirty_ratio 2>/dev/null; "
+                + "echo 200 > /proc/sys/vm/dirty_expire_centisecs 2>/dev/null; "
+                + "echo noop > /sys/block/mmcblk0/queue/scheduler 2>/dev/null; "
                 + "echo 1 > /sys/block/mmcblk0/queue/iostats 2>/dev/null; "
                 + "echo 1 > /sys/block/mmcblk0/queue/rq_affinity 2>/dev/null; "
                 + "echo 128 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null; "
+                + "setprop libplayer.cache.debug 1 2>/dev/null; "
+                + "setprop media.player.cmcc_report.enable 1 2>/dev/null; "
+                + "logcat -G 4M 2>/dev/null; "
                 + "echo '0-3' > /dev/cpuset/top-app/cpus 2>/dev/null; "
                 + "echo '0-3' > /dev/cpuset/foreground/cpus 2>/dev/null; "
                 + "echo '0-3' > /dev/cpuset/background/cpus 2>/dev/null; "
@@ -648,7 +652,17 @@ public final class PerfOptimizer {
                 + "echo '444,8bit' > /sys/class/amhdmitx/amhdmitx0/attr 2>/dev/null; "
                 + "echo 2097152 > /proc/sys/net/core/rmem_max 2>/dev/null; "
                 + "echo 2097152 > /proc/sys/net/core/wmem_max 2>/dev/null; "
+                + "echo 163840 > /proc/sys/net/core/rmem_default 2>/dev/null; "
+                + "echo 163840 > /proc/sys/net/core/wmem_default 2>/dev/null; "
+                + "echo 4096 > /proc/sys/net/ipv4/udp_rmem_min 2>/dev/null; "
+                + "echo 4096 > /proc/sys/net/ipv4/udp_wmem_min 2>/dev/null; "
+                + "echo 60 > /proc/sys/net/ipv4/tcp_fin_timeout 2>/dev/null; "
                 + "echo 1000 > /proc/sys/net/core/netdev_max_backlog 2>/dev/null; "
+                + "echo 300 > /proc/sys/net/core/netdev_budget 2>/dev/null; "
+                + "echo 128 > /proc/sys/net/core/somaxconn 2>/dev/null; "
+                + "echo 10240 > /proc/sys/net/core/optmem_max 2>/dev/null; "
+                + "echo 0 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null; "
+                + "for q in /sys/class/net/wlan0/queues/rx-*/rps_flow_cnt; do [ -w \"$q\" ] && echo 0 > \"$q\" 2>/dev/null; done; "
                 + "echo 1 > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null; "
                 + "echo 0 > /proc/sys/net/ipv4/tcp_tw_reuse 2>/dev/null; "
                 + "echo 1 > /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null; "
@@ -657,6 +671,10 @@ public final class PerfOptimizer {
                 + "settings put global window_animation_scale 1.0; "
                 + "settings put global transition_animation_scale 1.0; "
                 + "settings put global animator_duration_scale 1.0; "
+                + "settings put global package_verifier_enable 1; "
+                + "settings put global wifi_networks_available_notification_on 1; "
+                + "settings put global wifi_wakeup_enabled 1; "
+                + "settings put global assisted_gps_enabled 1; "
                 + "echo '已恢复全部硬解、网络、GPU/CPU 调度、VM/eMMC 及 8-bit 动画默认参数'";
         return RootPolicyManager.execRoot(cmd, 25000L);
     }

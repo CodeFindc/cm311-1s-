@@ -87,21 +87,56 @@ public class MainActivity extends Activity {
             mainHandler.postDelayed(idle, min * 60000L);
     }
 
+    private int rotateMinutes() {
+        return getPreferences(MODE_PRIVATE).getInt("wallpaperRotateMinutes", 5);
+    }
+
+    private String rotateLabel(int minutes) {
+        if (minutes <= 0) return "关闭";
+        if (minutes == 60) return "1 小时";
+        return minutes + " 分钟";
+    }
+
+    private final Runnable rotatePhoto = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed || !hasWindowFocus() || scene() != 0 || previewing || isFinishing() || isDestroyed()) {
+                return;
+            }
+            WallpaperStore.nextIndex(MainActivity.this);
+            loadWallpaperAsync(false, true);
+            scheduleWallpaperRotate();
+        }
+    };
+
+    private void scheduleWallpaperRotate() {
+        mainHandler.removeCallbacks(rotatePhoto);
+        int min = rotateMinutes();
+        if (min > 0 && resumed && hasWindowFocus() && scene() == 0) {
+            mainHandler.postDelayed(rotatePhoto, min * 60000L);
+        }
+    }
+
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused) {
             scheduleClock();
+            scheduleWallpaperRotate();
             if (!serviceRequested && resumed) {
                 serviceRequested = true;
                 startBackgroundService();
             }
+        } else {
+            mainHandler.removeCallbacks(idle);
+            mainHandler.removeCallbacks(rotatePhoto);
         }
-        else mainHandler.removeCallbacks(idle);
     }
 
     @Override protected void onPause() {
         resumed = false;
         mainHandler.removeCallbacks(idle);
+        mainHandler.removeCallbacks(rotatePhoto);
+        mainHandler.removeCallbacks(refreshPhoto);
         if (ambient != null && ambient.isShown()) hideClock();
         wakingKey = -1;
         super.onPause();
@@ -179,13 +214,19 @@ public class MainActivity extends Activity {
     private void wallpaperCenter() {
         String[] titles = {"必应风景", "深海青", "暮光橙", "午夜蓝"};
         int current = scene();
-        String[] rows = {titles[0], titles[1], titles[2], titles[3], "下一张必应风景", "立即显示时钟",
-                "自动时钟    " + idleLabel(getPreferences(MODE_PRIVATE).getInt("idleMinutes", 0))};
+        String[] rows = {
+                titles[0], titles[1], titles[2], titles[3],
+                "下一张必应风景",
+                "更新最新必应图库",
+                "壁纸轮播    " + rotateLabel(rotateMinutes()),
+                "立即显示时钟",
+                "自动时钟    " + idleLabel(getPreferences(MODE_PRIVATE).getInt("idleMinutes", 0))
+        };
         rows[current] += "    ·    当前";
         previewing = true;
         menu("壁纸与时钟", rows, current, (d, choice) -> {
-            if (choice == 5) { showClock(); return; }
-            if (choice == 6) {
+            if (choice == 7) { showClock(); return; }
+            if (choice == 8) {
                 int[] minutes = {0, 1, 5, 15};
                 int selected = java.util.Arrays.binarySearch(minutes, getPreferences(MODE_PRIVATE).getInt("idleMinutes", 0));
                 menu("桌面静置后显示时钟", new String[]{"关闭", "1 分钟", "5 分钟", "15 分钟"},
@@ -196,13 +237,28 @@ public class MainActivity extends Activity {
                 });
                 return;
             }
-            int next = choice == 4 ? 0 : choice;
+            if (choice == 6) {
+                int[] minutes = {0, 1, 5, 15, 60};
+                int selected = java.util.Arrays.binarySearch(minutes, rotateMinutes());
+                menu("必应壁纸自动轮播间隔", new String[]{"关闭", "1 分钟", "5 分钟", "15 分钟", "1 小时"},
+                        Math.max(0, selected), (dialog, pos) -> {
+                    getPreferences(MODE_PRIVATE).edit().putInt("wallpaperRotateMinutes", minutes[pos]).apply();
+                    scheduleWallpaperRotate();
+                    toast("壁纸轮播 · " + rotateLabel(minutes[pos]));
+                });
+                return;
+            }
+            int next = (choice == 4 || choice == 5) ? 0 : choice;
             getPreferences(MODE_PRIVATE).edit().putInt("scene", next).apply();
             drawScene(next);
+            scheduleWallpaperRotate();
             if (choice == 4) {
                 WallpaperStore.nextIndex(this);
-                toast("正在获取壁纸…");
-                loadWallpaperAsync(true);
+                toast("正在切换下一张壁纸…");
+                loadWallpaperAsync(false, true);
+            } else if (choice == 5) {
+                toast("正在更新最新必应图库…");
+                loadWallpaperAsync(true, true);
             }
         }, true);
     }
@@ -441,11 +497,15 @@ public class MainActivity extends Activity {
         HomeIntegration.noteVisible(this);
         resumed = true;
         scheduleClock();
+        scheduleWallpaperRotate();
         int curFont = UiTheme.getFontSizeId(this);
         if (curFont != appliedFontId) {
             buildAerialUi();
-            loadWallpaperAsync(false);
+            loadWallpaperAsync(false, false);
             reloadAppsAsync();
+        } else if (scene() == 0 && WallpaperStore.isPoolStale(this)) {
+            mainHandler.removeCallbacks(refreshPhoto);
+            mainHandler.postDelayed(refreshPhoto, 1500);
         }
         updateClock();
 
@@ -463,6 +523,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         mainHandler.removeCallbacks(refreshPhoto);
+        mainHandler.removeCallbacks(rotatePhoto);
         mainHandler.removeCallbacks(fadeHint);
         if (movement != null) movement.cancel();
         if (receiversRegistered) {
@@ -1103,9 +1164,26 @@ public class MainActivity extends Activity {
         if (overlayScrim != null && overlayScrim.isShown()) updateOverlayStatus();
     }
 
-    private final Runnable refreshPhoto = () -> loadWallpaperAsync(false);
+    private final Runnable refreshPhoto = () -> loadWallpaperAsync(false, true);
 
-    private void loadWallpaperAsync(final boolean forceRefresh) {
+    private void applyPhotoSmoothly(final Bitmap bmp, final boolean animateSwap) {
+        if (wallpaperView == null || bmp == null || isFinishing() || isDestroyed()) return;
+        boolean hadPhoto = (photo != null);
+        photo = bmp;
+        if (previewing || scene() != 0) return;
+        if (!animateSwap || !hadPhoto) {
+            drawScene(0);
+            return;
+        }
+        wallpaperView.animate().cancel();
+        wallpaperView.animate().alpha(0.76f).setDuration(150).withEndAction(() -> {
+            if (wallpaperView == null || isFinishing() || isDestroyed()) return;
+            if (!previewing && scene() == 0) drawScene(0);
+            wallpaperView.animate().alpha(1f).setDuration(260).start();
+        }).start();
+    }
+
+    private void loadWallpaperAsync(final boolean forceRefresh, final boolean animateSwap) {
         ioPool.execute(new Runnable() {
             @Override
             public void run() {
@@ -1114,12 +1192,14 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         if (wallpaperView != null && bmp != null && bmp != photo && !isFinishing() && !isDestroyed()) {
-                            photo = bmp;
-                            if (!previewing && scene() == 0) drawScene(0);
-
+                            applyPhotoSmoothly(bmp, animateSwap);
                         }
                     }
                 });
+                // Quietly cache the rest of the latest 8-photo Bing pool for instant zero-lag rotations
+                if (resumed && !isFinishing() && !isDestroyed()) {
+                    WallpaperStore.prefetchRemainingPoolSync(MainActivity.this);
+                }
             }
         });
     }
