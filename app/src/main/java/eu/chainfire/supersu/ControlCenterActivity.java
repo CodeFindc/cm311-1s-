@@ -1639,7 +1639,7 @@ public class ControlCenterActivity extends Activity {
 
         addPerfActionRow(
                 "流媒体网络",
-                "将收发缓冲区调至 8 MB，并关闭无线省电。",
+                "8 MB 缓冲、关闭慢启动重置与 Wi-Fi 省电，加速 HLS/4K 切片起播。",
                 "网络提速",
                 true,
                 new PerfAction() {
@@ -1651,7 +1651,7 @@ public class ControlCenterActivity extends Activity {
 
         addPerfActionRow(
                 "图形与多核调度",
-                "启用 GPU 动态 1–2 核调度防过热降频，后台与中断分核且不限制前台应用线程。",
+                "GPU 动态 1–2 核、四核硬件中断分流、关闭内核调试统计与 eMMC/ZRAM 调优（不限前台线程）。",
                 "图形/多核",
                 true,
                 new PerfAction() {
@@ -1663,7 +1663,7 @@ public class ControlCenterActivity extends Activity {
 
         addPerfActionRow(
                 "处理器调频",
-                "将 CPU 负载阈值设为 82、升频防抖 40 ms，迁移成本 150 µs，兼顾降温与流畅。",
+                "甜点升频 1.42 GHz、io_is_busy=1、阈值 82 与关闭调度统计开销，兼顾起手速度与降温。",
                 "控频调度",
                 false,
                 new PerfAction() {

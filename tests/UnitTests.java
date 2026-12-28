@@ -192,6 +192,11 @@ public class UnitTests {
         check(PerfOptimizer.isSafePackageName("com.fongmi.android.tv"), "valid pkg rejected");
         check(!PerfOptimizer.isSafePackageName("bad;rm -rf /"), "malicious pkg must be rejected");
         check(Math.abs(snap.topFreqPercent - 20.0) < 0.01, "topFreqPercent should be 20%");
+        String fullScript = PerfOptimizer.buildRecommendedTuneScript();
+        check(fullScript.contains("hispeed_freq") && fullScript.contains("sched_schedstats"), "CPU/sched optimizations missing");
+        check(fullScript.contains("mali_debug_level") && fullScript.contains("Mali_PP_Broadcast"), "GPU debug & 4-core IRQ balancing missing");
+        check(fullScript.contains("page-cluster") && fullScript.contains("tcp_slow_start_after_idle"), "VM/TCP optimizations missing");
+        check(fullScript.contains("'0-3' > /dev/cpuset/top-app/cpus"), "foreground cpuset must stay unrestricted");
         System.out.println("[PASS] testPerfOptimizerParser");
     }
 }

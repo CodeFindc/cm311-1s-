@@ -400,6 +400,19 @@ public final class PerfOptimizer {
                 + "echo 1 > /sys/class/amhdmitx/amhdmitx0/frac_rate_policy 2>/dev/null";
     }
 
+    public static String buildCpuAndSchedCommands() {
+        return "echo interactive > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null; "
+                + "chmod 644 /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
+                + "echo " + TUNED_TARGET_LOADS + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
+                + "echo " + TUNED_ABOVE_HISPEED_DELAY_US + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/above_hispeed_delay 2>/dev/null; "
+                + "echo 1416000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/hispeed_freq 2>/dev/null; "
+                + "echo 80 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/go_hispeed_load 2>/dev/null; "
+                + "echo 1 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/io_is_busy 2>/dev/null; "
+                + "echo 40000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/min_sample_time 2>/dev/null; "
+                + "echo " + TUNED_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns 2>/dev/null; "
+                + "echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null";
+    }
+
     public static String buildNetworkStreamingCommands() {
         return "echo 8388608 > /proc/sys/net/core/rmem_max 2>/dev/null; "
                 + "echo 8388608 > /proc/sys/net/core/wmem_max 2>/dev/null; "
@@ -407,19 +420,37 @@ public final class PerfOptimizer {
                 + "echo '4096 262144 8388608' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null; "
                 + "echo '4096 131072 8388608' > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null; "
                 + "echo 1 > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null; "
+                + "echo 0 > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null; "
+                + "echo 1 > /proc/sys/net/ipv4/tcp_tw_reuse 2>/dev/null; "
+                + "echo 3 > /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null; "
+                + "echo 1 > /proc/sys/net/ipv4/tcp_no_metrics_save 2>/dev/null; "
                 + "iw wlan0 set power_save off 2>/dev/null";
     }
 
     public static String buildGpuAndIrqCommands() {
-        // Keep min_pp=1 so Mali-450 scales down to 1 PP when idle instead of forcing thermal throttling (285MHz).
-        // Never restrict top-app/foreground threads; only keep background cpuset isolated and split VDEC/eMMC IRQs.
+        // Keep min_pp=1 / min_freq=0 / scale_mode=1 so Mali-450 scales dynamically without thermal throttling.
+        // Disable kernel debug/stat hot-path overhead, tune ZRAM/VM/eMMC, and balance hardware IRQs across cores 1-3.
+        // NEVER restrict top-app or foreground cpuset/threads (explicitly kept on 0-3).
         return "echo 4 > /sys/class/mpgpu/max_freq 2>/dev/null; "
+                + "echo 0 > /sys/class/mpgpu/min_freq 2>/dev/null; "
                 + "echo 1 > /sys/class/mpgpu/scale_mode 2>/dev/null; "
                 + "echo 1 > /sys/class/mpgpu/min_pp 2>/dev/null; "
+                + "echo 0 > /sys/module/mali/parameters/mali_debug_level 2>/dev/null; "
+                + "echo 0 > /sys/module/lowmemorykiller/parameters/debug_level 2>/dev/null; "
+                + "echo 0 > /proc/sys/vm/page-cluster 2>/dev/null; "
+                + "echo 30 > /proc/sys/vm/swappiness 2>/dev/null; "
+                + "echo 50 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null; "
+                + "echo 10 > /proc/sys/vm/stat_interval 2>/dev/null; "
+                + "echo 0 > /sys/block/mmcblk0/queue/iostats 2>/dev/null; "
+                + "echo 2 > /sys/block/mmcblk0/queue/rq_affinity 2>/dev/null; "
+                + "echo 256 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null; "
+                + "echo '0-3' > /dev/cpuset/top-app/cpus 2>/dev/null; "
+                + "echo '0-3' > /dev/cpuset/foreground/cpus 2>/dev/null; "
                 + "echo '2-3' > /dev/cpuset/background/cpus 2>/dev/null; "
                 + "echo '1-3' > /dev/cpuset/system-background/cpus 2>/dev/null; "
-                + "for irq in $(awk '/vdec-1/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 2 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
-                + "for irq in $(awk '/meson-aml-mmc/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 4 > /proc/irq/$irq/smp_affinity 2>/dev/null; done";
+                + "for irq in $(awk '/vdec-1|rdma|osd-vsync/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 2 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
+                + "for irq in $(awk '/meson-aml-mmc|sdiohal_irq/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 4 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
+                + "for irq in $(awk '/Mali_GP$|Mali_PP_Broadcast/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 8 > /proc/irq/$irq/smp_affinity 2>/dev/null; done";
     }
 
     public static String buildProbeDisableCommands() {
@@ -451,10 +482,7 @@ public final class PerfOptimizer {
     }
 
     public static String buildRecommendedTuneScript() {
-        return "chmod 644 /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
-                + "echo " + TUNED_TARGET_LOADS + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
-                + "echo " + TUNED_ABOVE_HISPEED_DELAY_US + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/above_hispeed_delay 2>/dev/null; "
-                + "echo " + TUNED_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns 2>/dev/null; "
+        return buildCpuAndSchedCommands() + "; "
                 + buildVideoDecoderCommands() + "; "
                 + "echo '444,8bit' > /sys/class/amhdmitx/amhdmitx0/attr 2>/dev/null; "
                 + buildNetworkStreamingCommands() + "; "
@@ -463,7 +491,7 @@ public final class PerfOptimizer {
                 + "settings put global transition_animation_scale 0.5; "
                 + "settings put global animator_duration_scale 0.5; "
                 + buildSecurityCleanCommands() + "; "
-                + "echo '已启用控温全栈优化：target_loads=82 + GPU动态PP + 8-bit降温 + 8MB流媒体窗口 + 中断分流'";
+                + "echo '已启用全栈极致优化：精细控温调频 + 四核IRQ分流 + 关闭内核调试统计 + VM/eMMC/TCP加速（前台零限制）'";
     }
 
     public static RootPolicyManager.CommandResult applyAllRecommended() {
@@ -498,16 +526,13 @@ public final class PerfOptimizer {
 
     public static RootPolicyManager.CommandResult applyGpuAndIrqTune() {
         String cmd = buildGpuAndIrqCommands()
-                + "; echo '已启用 Mali-450 动态温控 PP(1-2)、隔离后台核并分流 VDEC/eMMC 硬件中断'";
+                + "; echo '已启用 GPU 动态 PP、四核硬件中断分流、关闭内核调试统计与 VM/eMMC 加速（不限制前台线程）'";
         return RootPolicyManager.execRoot(cmd, 15000L);
     }
 
     public static RootPolicyManager.CommandResult applyCpuLadderTune() {
-        String cmd = "chmod 644 /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
-                + "echo " + TUNED_TARGET_LOADS + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads && "
-                + "echo " + TUNED_ABOVE_HISPEED_DELAY_US + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/above_hispeed_delay 2>/dev/null; "
-                + "echo " + TUNED_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns && "
-                + "echo '已启用 CPU 控温调频 (target_loads=82 / 40ms) 与 150µs 调度修正'";
+        String cmd = buildCpuAndSchedCommands()
+                + "; echo '已启用 CPU 精细控温调频 (hispeed=1.42GHz / target=82 / io_is_busy=1) 与低开销调度'";
         return RootPolicyManager.execRoot(cmd, 15000L);
     }
 
@@ -591,13 +616,32 @@ public final class PerfOptimizer {
     }
 
     public static RootPolicyManager.CommandResult restoreDefaults() {
-        String cmd = "chmod 644 /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
+        String cmd = "echo interactive > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null; "
+                + "chmod 644 /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
                 + "echo 70 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
                 + "echo 20000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/above_hispeed_delay 2>/dev/null; "
+                + "echo 1200000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/hispeed_freq 2>/dev/null; "
+                + "echo 95 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/go_hispeed_load 2>/dev/null; "
+                + "echo 0 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/io_is_busy 2>/dev/null; "
+                + "echo 80000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/min_sample_time 2>/dev/null; "
                 + "echo " + DEFAULT_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns 2>/dev/null; "
+                + "echo 1 > /proc/sys/kernel/sched_schedstats 2>/dev/null; "
+                + "echo 2 > /sys/module/mali/parameters/mali_debug_level 2>/dev/null; "
+                + "echo 1 > /sys/module/lowmemorykiller/parameters/debug_level 2>/dev/null; "
+                + "echo 3 > /proc/sys/vm/page-cluster 2>/dev/null; "
+                + "echo 60 > /proc/sys/vm/swappiness 2>/dev/null; "
+                + "echo 100 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null; "
+                + "echo 1 > /proc/sys/vm/stat_interval 2>/dev/null; "
+                + "echo 1 > /sys/block/mmcblk0/queue/iostats 2>/dev/null; "
+                + "echo 1 > /sys/block/mmcblk0/queue/rq_affinity 2>/dev/null; "
+                + "echo 128 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null; "
+                + "echo '0-3' > /dev/cpuset/top-app/cpus 2>/dev/null; "
+                + "echo '0-3' > /dev/cpuset/foreground/cpus 2>/dev/null; "
                 + "echo '0-3' > /dev/cpuset/background/cpus 2>/dev/null; "
                 + "echo '0-3' > /dev/cpuset/system-background/cpus 2>/dev/null; "
-                + "for irq in $(awk '/vdec-1|meson-aml-mmc/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo f > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
+                + "for irq in $(awk '/vdec-1|rdma|osd-vsync|meson-aml-mmc|sdiohal_irq|Mali_GP$|Mali_PP_Broadcast/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo f > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
+                + "echo 0 > /sys/class/mpgpu/min_freq 2>/dev/null; "
+                + "echo 1 > /sys/class/mpgpu/scale_mode 2>/dev/null; "
                 + "echo 1 > /sys/class/mpgpu/min_pp 2>/dev/null; "
                 + "echo 0 > /sys/module/amvdec_vp9/parameters/low_latency_flag 2>/dev/null; "
                 + "echo 0 > /sys/class/amhdmitx/amhdmitx0/frac_rate_policy 2>/dev/null; "
@@ -605,11 +649,15 @@ public final class PerfOptimizer {
                 + "echo 2097152 > /proc/sys/net/core/rmem_max 2>/dev/null; "
                 + "echo 2097152 > /proc/sys/net/core/wmem_max 2>/dev/null; "
                 + "echo 1000 > /proc/sys/net/core/netdev_max_backlog 2>/dev/null; "
+                + "echo 1 > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null; "
+                + "echo 0 > /proc/sys/net/ipv4/tcp_tw_reuse 2>/dev/null; "
+                + "echo 1 > /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null; "
+                + "echo 0 > /proc/sys/net/ipv4/tcp_no_metrics_save 2>/dev/null; "
                 + "iw wlan0 set power_save on 2>/dev/null; "
                 + "settings put global window_animation_scale 1.0; "
                 + "settings put global transition_animation_scale 1.0; "
                 + "settings put global animator_duration_scale 1.0; "
-                + "echo '已恢复全部硬解、网络、GPU/CPU 调度及 8-bit 动画默认参数'";
+                + "echo '已恢复全部硬解、网络、GPU/CPU 调度、VM/eMMC 及 8-bit 动画默认参数'";
         return RootPolicyManager.execRoot(cmd, 25000L);
     }
 
