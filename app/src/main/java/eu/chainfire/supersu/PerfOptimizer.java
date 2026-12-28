@@ -17,7 +17,10 @@ import java.util.concurrent.Executors;
 public final class PerfOptimizer {
 
     public static final String DEFAULT_TARGET_LOADS = "50 900000:70";
-    public static final String TUNED_TARGET_LOADS = "50 1000000:70 1416000:82 1752000:94";
+    // Amlogic 4.9 cpufreq_interactive rejects multi-token target_loads writes with EINVAL;
+    // a clean single integer (82) + 40ms above_hispeed_delay reliably curbs 2.016GHz thermal spikes.
+    public static final String TUNED_TARGET_LOADS = "82";
+    public static final long TUNED_ABOVE_HISPEED_DELAY_US = 40000L;
     public static final long DEFAULT_SCHED_MIGRATION_NS = 1000L;
     public static final long TUNED_SCHED_MIGRATION_NS = 150000L;
     public static final long TUNED_TCP_RMEM_MAX = 8388608L;
@@ -75,12 +78,12 @@ public final class PerfOptimizer {
         }
 
         public String formatCpuStatus() {
-            return cpuLadderTuned ? "阶梯控频已启用" : "默认断层 (易冲顶)";
+            return cpuLadderTuned ? "控温调频已启用" : "默认激进 (易冲顶)";
         }
 
         public String formatCpuNote() {
             if (targetLoads == null || targetLoads.isEmpty()) return governor;
-            return targetLoads;
+            return "target_loads=" + targetLoads + " · 抑制2.02GHz过热";
         }
 
         public String formatSchedStatus() {
@@ -118,9 +121,8 @@ public final class PerfOptimizer {
         }
 
         public String formatGpuStatus() {
-            if (gpuTuned && animFast) return "双核PP常驻 · " + animScale + "x";
-            if (gpuTuned) return "双核PP常驻 · " + animScale + "x";
-            return "默认动态PP · " + animScale + "x";
+            if (gpuTuned) return "动态温控PP · " + animScale + "x";
+            return "PP常驻易过热 · " + animScale + "x";
         }
 
         public String formatGpuNote() {
@@ -267,7 +269,14 @@ public final class PerfOptimizer {
                 snap.governor = v;
             } else if ("TLOADS".equals(k) && !v.isEmpty()) {
                 snap.targetLoads = v;
-                snap.cpuLadderTuned = v.contains("1416000") || v.contains("1512000") || v.contains("1536000");
+                boolean multi = v.contains("1416000") || v.contains("1512000") || v.contains("1536000");
+                boolean singleTuned = false;
+                try {
+                    int n = Integer.parseInt(v.trim());
+                    singleTuned = (n >= 75 && n <= 92);
+                } catch (NumberFormatException ignored) {
+                }
+                snap.cpuLadderTuned = multi || singleTuned;
             } else if ("SCHED_MIG".equals(k) && !v.isEmpty()) {
                 try {
                     snap.schedMigrationNs = Long.parseLong(v);
@@ -343,7 +352,7 @@ public final class PerfOptimizer {
         }
 
         snap.vdecFastOutput = h265Fast && vp9LowLat;
-        snap.gpuTuned = snap.gpuMinPp >= 2 && snap.gpuMaxFreq >= 4;
+        snap.gpuTuned = snap.gpuMinPp <= 1 && snap.gpuMaxFreq >= 4;
         snap.netStreamingTuned = snap.rmemMax >= TUNED_TCP_RMEM_MAX && !snap.wifiPowerSaveOn;
         snap.animScale = animDur;
         try {
@@ -402,9 +411,11 @@ public final class PerfOptimizer {
     }
 
     public static String buildGpuAndIrqCommands() {
+        // Keep min_pp=1 so Mali-450 scales down to 1 PP when idle instead of forcing thermal throttling (285MHz).
+        // Never restrict top-app/foreground threads; only keep background cpuset isolated and split VDEC/eMMC IRQs.
         return "echo 4 > /sys/class/mpgpu/max_freq 2>/dev/null; "
                 + "echo 1 > /sys/class/mpgpu/scale_mode 2>/dev/null; "
-                + "echo 2 > /sys/class/mpgpu/min_pp 2>/dev/null; "
+                + "echo 1 > /sys/class/mpgpu/min_pp 2>/dev/null; "
                 + "echo '2-3' > /dev/cpuset/background/cpus 2>/dev/null; "
                 + "echo '1-3' > /dev/cpuset/system-background/cpus 2>/dev/null; "
                 + "for irq in $(awk '/vdec-1/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 2 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
@@ -441,16 +452,18 @@ public final class PerfOptimizer {
 
     public static String buildRecommendedTuneScript() {
         return "chmod 644 /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
-                + "echo '" + TUNED_TARGET_LOADS + "' > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
+                + "echo " + TUNED_TARGET_LOADS + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
+                + "echo " + TUNED_ABOVE_HISPEED_DELAY_US + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/above_hispeed_delay 2>/dev/null; "
                 + "echo " + TUNED_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns 2>/dev/null; "
                 + buildVideoDecoderCommands() + "; "
+                + "echo '444,8bit' > /sys/class/amhdmitx/amhdmitx0/attr 2>/dev/null; "
                 + buildNetworkStreamingCommands() + "; "
                 + buildGpuAndIrqCommands() + "; "
                 + "settings put global window_animation_scale 0.5; "
                 + "settings put global transition_animation_scale 0.5; "
                 + "settings put global animator_duration_scale 0.5; "
                 + buildSecurityCleanCommands() + "; "
-                + "echo '已启用全栈优化：硬解极速首帧 + 8MB流媒体窗口 + GPU双核/中断分流 + 阶梯控频 + 安全加固'";
+                + "echo '已启用控温全栈优化：target_loads=82 + GPU动态PP + 8-bit降温 + 8MB流媒体窗口 + 中断分流'";
     }
 
     public static RootPolicyManager.CommandResult applyAllRecommended() {
@@ -485,15 +498,16 @@ public final class PerfOptimizer {
 
     public static RootPolicyManager.CommandResult applyGpuAndIrqTune() {
         String cmd = buildGpuAndIrqCommands()
-                + "; echo '已锁定 Mali-450 双核 PP 合成、隔离后台核并分流 VDEC/eMMC 硬件中断'";
+                + "; echo '已启用 Mali-450 动态温控 PP(1-2)、隔离后台核并分流 VDEC/eMMC 硬件中断'";
         return RootPolicyManager.execRoot(cmd, 15000L);
     }
 
     public static RootPolicyManager.CommandResult applyCpuLadderTune() {
         String cmd = "chmod 644 /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
-                + "echo '" + TUNED_TARGET_LOADS + "' > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads && "
+                + "echo " + TUNED_TARGET_LOADS + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads && "
+                + "echo " + TUNED_ABOVE_HISPEED_DELAY_US + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/above_hispeed_delay 2>/dev/null; "
                 + "echo " + TUNED_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns && "
-                + "echo '已启用 CPU 阶梯控频与 150µs 调度迁移修正'";
+                + "echo '已启用 CPU 控温调频 (target_loads=82 / 40ms) 与 150µs 调度修正'";
         return RootPolicyManager.execRoot(cmd, 15000L);
     }
 
@@ -578,7 +592,8 @@ public final class PerfOptimizer {
 
     public static RootPolicyManager.CommandResult restoreDefaults() {
         String cmd = "chmod 644 /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
-                + "echo '" + DEFAULT_TARGET_LOADS + "' > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
+                + "echo 70 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
+                + "echo 20000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/above_hispeed_delay 2>/dev/null; "
                 + "echo " + DEFAULT_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns 2>/dev/null; "
                 + "echo '0-3' > /dev/cpuset/background/cpus 2>/dev/null; "
                 + "echo '0-3' > /dev/cpuset/system-background/cpus 2>/dev/null; "

@@ -153,7 +153,7 @@ public class UnitTests {
     private static void testPerfOptimizerParser() {
         String sample = "TEMP=75\n"
                 + "GOV=interactive\n"
-                + "TLOADS=50 1000000:70 1416000:82 1752000:94\n"
+                + "TLOADS=82\n"
                 + "SCHED_MIG=150000\n"
                 + "BG_CPUSET=2-3\n"
                 + "H265_FAST=1\n"
@@ -161,7 +161,7 @@ public class UnitTests {
                 + "FRAC_RATE=1\n"
                 + "HDMI_ATTR=444,10bit\n"
                 + "HDMI_10B_CAP=1\n"
-                + "GPU_MIN_PP=2\n"
+                + "GPU_MIN_PP=1\n"
                 + "GPU_MAX_FREQ=4\n"
                 + "RMEM_MAX=8388608\n"
                 + "WIFI_PS=OFF\n"

@@ -1651,7 +1651,7 @@ public class ControlCenterActivity extends Activity {
 
         addPerfActionRow(
                 "图形与多核调度",
-                "保持 GPU 双核在线，调整后台进程与硬件中断的 CPU 分配。",
+                "启用 GPU 动态 1–2 核调度防过热降频，后台与中断分核且不限制前台应用线程。",
                 "图形/多核",
                 true,
                 new PerfAction() {
@@ -1663,7 +1663,7 @@ public class ControlCenterActivity extends Activity {
 
         addPerfActionRow(
                 "处理器调频",
-                "调整 CPU 负载阈值，将调度迁移参数设为 150 µs。",
+                "将 CPU 负载阈值设为 82、升频防抖 40 ms，迁移成本 150 µs，兼顾降温与流畅。",
                 "控频调度",
                 false,
                 new PerfAction() {
