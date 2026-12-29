@@ -205,8 +205,9 @@ public final class PerfOptimizer {
                 + "if ps -A 2>/dev/null | grep -q libpcapcmcc || ps -A 2>/dev/null | grep -q startsoftdetector || ps -A 2>/dev/null | grep -q perfprofd; then echo 'PROBE=RUNNING'; else echo 'PROBE=STOPPED'; fi; "
                 + "echo \"ANIM_WIN=$(settings get global window_animation_scale 2>/dev/null)\"; "
                 + "echo \"ANIM_DUR=$(settings get global animator_duration_scale 2>/dev/null)\"; "
-                + "HPKG=$(cmd package resolve-activity --brief -c android.intent.category.HOME android.intent.action.MAIN 2>/dev/null | tail -n 1 | cut -d/ -f1); "
-                + "if [ -z \"$HPKG\" ]; then HPKG=com.dangbei.tvlauncher; fi; "
+                + "HPKG=$(getprop epg.launcher.packagename 2>/dev/null); "
+                + "if [ -z \"$HPKG\" ]; then HPKG=$(cmd package resolve-activity --brief -c android.intent.category.HOME android.intent.action.MAIN 2>/dev/null | tail -n 1 | cut -d/ -f1); fi; "
+                + "if [ -z \"$HPKG\" ]; then HPKG=eu.chainfire.supersu; fi; "
                 + "echo \"HOME_PKG=$HPKG\"; "
                 + "LOAT=$(dumpsys package $HPKG 2>/dev/null | grep -m 1 'status='); "
                 + "echo \"LAUNCHER_RAW=$LOAT\"; "
@@ -405,7 +406,16 @@ public final class PerfOptimizer {
                 + "chmod 644 /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
                 + "echo " + TUNED_TARGET_LOADS + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/target_loads 2>/dev/null; "
                 + "echo " + TUNED_ABOVE_HISPEED_DELAY_US + " > /sys/devices/system/cpu/cpu0/cpufreq/interactive/above_hispeed_delay 2>/dev/null; "
-                + "echo " + TUNED_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns 2>/dev/null";
+                + "echo 1416000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/hispeed_freq 2>/dev/null; "
+                + "echo 80 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/go_hispeed_load 2>/dev/null; "
+                + "echo 1 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/io_is_busy 2>/dev/null; "
+                + "echo 40000 > /sys/devices/system/cpu/cpu0/cpufreq/interactive/min_sample_time 2>/dev/null; "
+                + "echo " + TUNED_SCHED_MIGRATION_NS + " > /proc/sys/kernel/sched_migration_cost_ns 2>/dev/null; "
+                + "echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null; "
+                + "echo 1 > /dev/stune/top-app/schedtune.prefer_idle 2>/dev/null; "
+                + "echo 10 > /dev/stune/top-app/schedtune.boost 2>/dev/null; "
+                + "echo 1 > /dev/stune/foreground/schedtune.prefer_idle 2>/dev/null; "
+                + "echo 1 > /dev/stune/rt/schedtune.prefer_idle 2>/dev/null";
     }
 
     public static String buildNetworkStreamingCommands() {
@@ -420,8 +430,9 @@ public final class PerfOptimizer {
     }
 
     public static String buildGpuAndIrqCommands() {
-        // Safe thermal & scheduling baseline: dynamic 1-2 PP GPU scaling, unrestricted foreground threads (0-3),
-        // and clean VDEC/eMMC IRQ split without altering block schedulers, debugfs, or logd.
+        // Safe non-network kernel tuning: dynamic 1-2 PP GPU scaling, unrestricted foreground threads (0-3),
+        // 4-core hardware IRQ split (offloading CPU0), flash-tuned deadline eMMC scheduler, low-overhead VM/ZRAM,
+        // and disabling kernel debug/stat overhead (zero TCP/RFS or package-disable changes).
         return "echo 4 > /sys/class/mpgpu/max_freq 2>/dev/null; "
                 + "echo 0 > /sys/class/mpgpu/min_freq 2>/dev/null; "
                 + "echo 1 > /sys/class/mpgpu/scale_mode 2>/dev/null; "
@@ -430,8 +441,22 @@ public final class PerfOptimizer {
                 + "echo '0-3' > /dev/cpuset/foreground/cpus 2>/dev/null; "
                 + "echo '2-3' > /dev/cpuset/background/cpus 2>/dev/null; "
                 + "echo '1-3' > /dev/cpuset/system-background/cpus 2>/dev/null; "
-                + "for irq in $(awk '/vdec-1/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 2 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
-                + "for irq in $(awk '/meson-aml-mmc/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 4 > /proc/irq/$irq/smp_affinity 2>/dev/null; done";
+                + "for irq in $(awk '/vdec-1|rdma|osd-vsync/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 2 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
+                + "for irq in $(awk '/meson-aml-mmc|sdiohal_irq/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 4 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
+                + "for irq in $(awk '/Mali_GP$|Mali_PP_Broadcast/ {sub(\":\",\"\",$1); print $1}' /proc/interrupts 2>/dev/null); do echo 8 > /proc/irq/$irq/smp_affinity 2>/dev/null; done; "
+                + "echo deadline > /sys/block/mmcblk0/queue/scheduler 2>/dev/null; "
+                + "echo 100 > /sys/block/mmcblk0/queue/iosched/read_expire 2>/dev/null; "
+                + "echo 1000 > /sys/block/mmcblk0/queue/iosched/write_expire 2>/dev/null; "
+                + "echo 0 > /sys/block/mmcblk0/queue/iosched/front_merges 2>/dev/null; "
+                + "echo 256 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null; "
+                + "echo 0 > /sys/block/mmcblk0/queue/iostats 2>/dev/null; "
+                + "echo 2 > /sys/block/mmcblk0/queue/rq_affinity 2>/dev/null; "
+                + "echo 0 > /sys/module/mali/parameters/mali_debug_level 2>/dev/null; "
+                + "echo 0 > /sys/module/lowmemorykiller/parameters/debug_level 2>/dev/null; "
+                + "echo 10 > /proc/sys/vm/stat_interval 2>/dev/null; "
+                + "echo 0 > /proc/sys/vm/page-cluster 2>/dev/null; "
+                + "echo 30 > /proc/sys/vm/swappiness 2>/dev/null; "
+                + "echo 50 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null";
     }
 
     public static String buildProbeDisableCommands() {
@@ -531,8 +556,9 @@ public final class PerfOptimizer {
     }
 
     public static RootPolicyManager.CommandResult compileLauncherAndAppsArt() {
-        String cmd = "HPKG=$(cmd package resolve-activity --brief -c android.intent.category.HOME android.intent.action.MAIN 2>/dev/null | tail -n 1 | cut -d/ -f1); "
-                + "if [ -z \"$HPKG\" ]; then HPKG=com.dangbei.tvlauncher; fi; "
+        String cmd = "HPKG=$(getprop epg.launcher.packagename 2>/dev/null); "
+                + "if [ -z \"$HPKG\" ]; then HPKG=$(cmd package resolve-activity --brief -c android.intent.category.HOME android.intent.action.MAIN 2>/dev/null | tail -n 1 | cut -d/ -f1); fi; "
+                + "if [ -z \"$HPKG\" ]; then HPKG=eu.chainfire.supersu; fi; "
                 + "NEW_CNT=0; SKIP_CNT=0; "
                 + "if ! dumpsys package $HPKG 2>/dev/null | grep -Fq '[status=speed]'; then "
                 + "  nice -n 5 cmd package compile -m speed -f $HPKG >/dev/null 2>&1 && NEW_CNT=$((NEW_CNT + 1)); "

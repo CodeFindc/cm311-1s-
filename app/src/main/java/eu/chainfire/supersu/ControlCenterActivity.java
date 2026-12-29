@@ -58,6 +58,8 @@ public class ControlCenterActivity extends Activity {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioPool = Executors.newSingleThreadExecutor();
+    private final ExecutorService statusPool = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicBoolean statusRefreshInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private LinearLayout contentContainer;
     private ScrollView contentScroll;
@@ -155,14 +157,16 @@ public class ControlCenterActivity extends Activity {
         }
         clearContentContainer();
         ioPool.shutdownNow();
+        statusPool.shutdownNow();
         super.onDestroy();
     }
 
     private final int[] offsets = new int[TAB_TITLES.length];
     private final Object[] bookmarks = new Object[TAB_TITLES.length];
     private TextView serviceLabel, serviceDetail, ram, disk, uptime, castState;
-    private android.widget.ProgressBar ramFree, diskFree;
-    private View serviceDot, networkDot;
+    private Gauge ramFree, diskFree;
+    private View serviceDot;
+    private NetworkIcon headerNetIcon;
     private String address = "";
     private boolean transferReady;
     private TextView taskStatus;
@@ -183,27 +187,52 @@ public class ControlCenterActivity extends Activity {
     private final Runnable refresh = new Runnable() {
         public void run() {
             if (isUiUnavailable()) return;
-            TvManagerService svc = TvManagerService.getInstance();
-            String ip = RootPolicyManager.getLocalIpv4();
-            boolean connected = !ip.startsWith("127.") && !ip.equals("0.0.0.0");
-            boolean http = svc != null && svc.isHttpRunning();
-            boolean cast = svc != null && svc.isDlnaRunning();
-            boolean changed = !address.equals(ip) || transferReady != (connected && http);
-            address = ip;
-            transferReady = connected && http;
-            headerStatus.setText(connected ? ip : "未连接网络");
-            networkDot.setBackground(UiTheme.createCircleDot(connected ? palette.positive : palette.warning));
-            serviceLabel.setText(!connected ? "网络未连接" : http && cast ? "服务正常" :
-                    http || cast ? "部分服务可用" : "服务未就绪");
-            serviceDot.setBackground(UiTheme.createCircleDot(connected && http && cast ?
-                    palette.positive : palette.warning));
-            serviceDetail.setText("传输 " + (http ? "运行" : "停止") + " · 投屏 " + (cast ? "运行" : "停止"));
-        if (changed && scanDialog != null) scanDialog.dismiss();
-            if (currentTab == TAB_TRANSFER && changed) renderTab(TAB_TRANSFER);
-            if (currentTab == TAB_CAST) castState.setText(!connected ? "请先连接局域网" :
-                    cast ? "投屏服务已就绪" : "投屏服务未运行");
-            if (currentTab == TAB_HOME) updateMetrics();
-            mainHandler.postDelayed(this, 5000);
+            if (!statusRefreshInFlight.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(this);
+                mainHandler.postDelayed(this, 5000);
+                return;
+            }
+            statusPool.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        final String ip = RootPolicyManager.getLocalIpv4();
+                        final NetworkIcon.Status netSt = NetworkIcon.queryStatus(ControlCenterActivity.this);
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (isUiUnavailable()) return;
+                                TvManagerService svc = TvManagerService.getInstance();
+                                boolean connected = !ip.startsWith("127.") && !ip.equals("0.0.0.0");
+                                boolean http = svc != null && svc.isHttpRunning();
+                                boolean cast = svc != null && svc.isDlnaRunning();
+                                boolean changed = !address.equals(ip) || transferReady != (connected && http);
+                                address = ip;
+                                transferReady = connected && http;
+                                headerStatus.setText(connected ? ip : "未连接网络");
+                                if (headerNetIcon != null) {
+                                    headerNetIcon.update(netSt, connected ? palette.positive : palette.warning);
+                                }
+                                serviceLabel.setText(!connected ? "网络未连接" : http && cast ? "服务正常" :
+                                        http || cast ? "部分服务可用" : "服务未就绪");
+                                serviceDot.setBackground(UiTheme.createCircleDot(connected && http && cast ?
+                                        palette.positive : palette.warning));
+                                serviceDetail.setText("传输 " + (http ? "运行" : "停止") + " · 投屏 " + (cast ? "运行" : "停止"));
+                                if (changed && scanDialog != null) scanDialog.dismiss();
+                                if (currentTab == TAB_TRANSFER && changed) renderTab(TAB_TRANSFER);
+                                if (currentTab == TAB_CAST && castState != null) castState.setText(!connected ? "请先连接局域网" :
+                                        cast ? "投屏服务已就绪" : "投屏服务未运行");
+                                if (currentTab == TAB_HOME) updateMetrics();
+                                mainHandler.removeCallbacks(refresh);
+                                mainHandler.postDelayed(refresh, 5000);
+                            }
+                        });
+                    } catch (Exception ignored) {
+                    } finally {
+                        statusRefreshInFlight.set(false);
+                    }
+                }
+            });
         }
     };
 
@@ -214,8 +243,8 @@ public class ControlCenterActivity extends Activity {
         File storage = getFilesDir();
         long free = storage.getUsableSpace();
         disk.setText(gigabytes(free));
-        ramFree.setProgress((int)(100 * info.availMem / Math.max(1L, info.totalMem)));
-        diskFree.setProgress((int)(100 * free / Math.max(1L, storage.getTotalSpace())));
+        ramFree.set(info.availMem, Math.max(1L, info.totalMem), palette.navSelectedText);
+        diskFree.set(free, Math.max(1L, storage.getTotalSpace()), palette.positive);
         long minutes = android.os.SystemClock.elapsedRealtime() / 60000;
         uptime.setText(String.format(Locale.US, "%d:%02d", minutes / 60, minutes % 60));
     }
@@ -224,12 +253,11 @@ public class ControlCenterActivity extends Activity {
         return String.format(Locale.US, "%.2f GB", n / 1073741824.0);
     }
 
-    private android.widget.ProgressBar meter(TextView value) {
-        android.widget.ProgressBar bar = new android.widget.ProgressBar(this, null,
-                android.R.attr.progressBarStyleHorizontal);
-        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(palette.navSelectedText));
-        bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(palette.accentSoft));
-        ((LinearLayout)value.getParent()).addView(bar, new LinearLayout.LayoutParams(-1, dp(16)));
+    private Gauge meter(TextView value) {
+        Gauge bar = new Gauge();
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(8));
+        lp.topMargin = dp(8);
+        ((LinearLayout)value.getParent()).addView(bar, lp);
         return bar;
     }
 
@@ -238,19 +266,28 @@ public class ControlCenterActivity extends Activity {
         disk = new TextView(this);
         uptime = new TextView(this);
         LinearLayout stats = new LinearLayout(this);
-        stats.addView(makeKpiCardWithRef("可用内存", "", palette.navSelectedText, "", ram), weightLp(1, dp(12)));
-        stats.addView(makeKpiCardWithRef("剩余存储", "", palette.textPrimary, "", disk), weightLp(1, dp(12)));
-        stats.addView(makeKpiCardWithRef("本次运行 · 时:分", "", palette.textPrimary, "", uptime), weightLp(1, 0));
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout ramCard = makeKpiCardWithRef("可用内存", "", palette.navSelectedText, "", ram);
+        LinearLayout diskCard = makeKpiCardWithRef("剩余存储", "", palette.textPrimary, "", disk);
+        LinearLayout upCard = makeKpiCardWithRef("本次运行 · 时:分", "", palette.textPrimary, "", uptime);
+        LinearLayout.LayoutParams ramLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        ramLp.rightMargin = dp(12);
+        LinearLayout.LayoutParams diskLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        diskLp.rightMargin = dp(12);
+        stats.addView(ramCard, ramLp);
+        stats.addView(diskCard, diskLp);
+        stats.addView(upCard, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
         for (TextView t : new TextView[]{ram, disk, uptime}) {
-            t.setTextSize(sp(29));
-            ((View)t.getParent()).setPadding(dp(20), dp(20), dp(20), dp(20));
+            t.setTextSize(sp(28));
+            ((View)t.getParent()).setPadding(dp(20), dp(18), dp(20), dp(18));
         }
         ramFree = meter(ram);
         diskFree = meter(disk);
-        TextView since = makeSubText("自开机起");
+        TextView since = makeSubText("自开机起运行稳定");
         since.setTextSize(sp(12.5f));
-        ((LinearLayout)uptime.getParent()).addView(since, new LinearLayout.LayoutParams(-1, -2));
-        stats.setPadding(0, 0, 0, dp(12));
+        since.setPadding(0, dp(4), 0, 0);
+        upCard.addView(since, new LinearLayout.LayoutParams(-1, -2));
+        stats.setPadding(0, 0, 0, dp(16));
         contentContainer.addView(stats);
         updateMetrics();
         contentContainer.addView(makeSectionHeader("常用功能"));
@@ -267,18 +304,25 @@ public class ControlCenterActivity extends Activity {
                 contentContainer.addView(pair);
             }
             LinearLayout card = makeCardRow();
-            card.setPadding(dp(24), dp(31), dp(24), dp(31));
+            card.setPadding(dp(22), dp(26), dp(20), dp(26));
             ImageView icon = new ImageView(this);
-            icon.setImageDrawable(new RailIcon(dest, dp(32), palette.navSelectedText));
+            icon.setImageDrawable(new RailIcon(dest, dp(30), palette.navSelectedText));
             icon.setPadding(dp(12), dp(12), dp(12), dp(12));
-            icon.setBackground(UiTheme.createBadgeDrawable(palette.accentSoft, dp(18)));
+            icon.setBackground(UiTheme.createBadgeDrawable(palette.accentSoft, dp(16)));
             card.addView(icon);
             LinearLayout labels = new LinearLayout(this);
             labels.setOrientation(LinearLayout.VERTICAL);
-            labels.setPadding(dp(16), 0, 0, 0);
-            labels.addView(makePrimaryText(TAB_TITLES[dest], 20, true));
-            labels.addView(makeSubText(hints[i]));
+            labels.setPadding(dp(16), 0, dp(8), 0);
+            labels.addView(makePrimaryText(TAB_TITLES[dest], 19, true));
+            TextView h = makeSubText(hints[i]);
+            h.setPadding(0, dp(3), 0, 0);
+            labels.addView(h);
             card.addView(labels, weightLp(1, 0));
+            TextView chev = new TextView(this);
+            chev.setText("›");
+            chev.setTextColor(palette.textTertiary);
+            chev.setTextSize(sp(24));
+            card.addView(chev);
             card.setOnClickListener(v -> enter(dest));
             pair.addView(card, weightLp(1, i % 2 == 0 ? dp(14) : 0));
         }
@@ -589,10 +633,14 @@ public class ControlCenterActivity extends Activity {
         ipPill.setGravity(Gravity.CENTER_VERTICAL);
         ipPill.setPadding(dp(12), dp(7), dp(12), dp(7));
         ipPill.setBackground(UiTheme.createStaticCard(palette, density, true));
-        View liveDot = networkDot = new View(this);
-        LinearLayout.LayoutParams ldp = new LinearLayout.LayoutParams(dp(7), dp(7));
-        ldp.rightMargin = dp(7);
-        ipPill.addView(liveDot, ldp);
+        ImageView liveNet = new ImageView(this);
+        headerNetIcon = new NetworkIcon(dp(18), palette.positive);
+        headerNetIcon.update(NetworkIcon.queryStatus(this),
+                address.isEmpty() || address.startsWith("127.") ? palette.warning : palette.positive);
+        liveNet.setImageDrawable(headerNetIcon);
+        LinearLayout.LayoutParams ldp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        ldp.rightMargin = dp(8);
+        ipPill.addView(liveNet, ldp);
 
         headerStatus = new TextView(this);
         headerStatus.setTextColor(palette.textPrimary);
@@ -808,6 +856,10 @@ public class ControlCenterActivity extends Activity {
 
         for (final RootPolicyManager.AppPolicyEntry app : apps) {
             final LinearLayout row = makeCardRow();
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            LinearLayout.LayoutParams rlp = (LinearLayout.LayoutParams) row.getLayoutParams();
+            rlp.bottomMargin = dp(6);
+            row.setLayoutParams(rlp);
             row.setTag("pkg:" + app.packageName);
 
             // Monogram Avatar Circle
@@ -1266,7 +1318,26 @@ public class ControlCenterActivity extends Activity {
 
         if (validCount == 0 || files == null) {
             LinearLayout empty = makeInfoCard(false);
-            empty.addView(makeSubText("还没有收到文件。传输完成后，文件会自动出现在这里。"));
+            empty.setPadding(dp(24), dp(22), dp(24), dp(22));
+            empty.addView(makePrimaryText("还没有收到文件", 16f, true));
+            TextView tip = makeSubText("传输完成后，安装包与视频会自动显示在这里");
+            tip.setPadding(0, dp(4), 0, dp(16));
+            empty.addView(tip);
+            LinearLayout guide = new LinearLayout(this);
+            guide.setOrientation(LinearLayout.HORIZONTAL);
+            String[] gSteps = {"1. 手机与电视连同一 Wi-Fi", "2. 扫码上传 APK 或视频", "3. 按确认键安装或播放"};
+            for (int g = 0; g < gSteps.length; g++) {
+                TextView st = new TextView(this);
+                st.setText(gSteps[g]);
+                st.setTextColor(palette.textSecondary);
+                st.setTextSize(sp(12.5f));
+                st.setPadding(dp(12), dp(9), dp(12), dp(9));
+                st.setGravity(Gravity.CENTER);
+                st.setBackground(UiTheme.createBadgeDrawable(
+                        palette.isDark ? 0x1AFFFFFF : 0x0F000000, dp(12)));
+                guide.addView(st, weightLp(1f, g < 2 ? dp(10) : 0));
+            }
+            empty.addView(guide);
             contentContainer.addView(empty);
             return;
         }
@@ -1388,7 +1459,7 @@ public class ControlCenterActivity extends Activity {
             else toast("请先检查网络和传输服务");
         }));
         LinearLayout.LayoutParams restart = new LinearLayout.LayoutParams(-1, -2);
-        restart.topMargin = dp(14);
+        restart.topMargin = dp(12);
         leftCard.addView(makeActionButton("重启投屏与传输服务", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1401,17 +1472,19 @@ public class ControlCenterActivity extends Activity {
                 }
             }
         }), restart);
-        twoCol.addView(leftCard, weightLp(0.42f, dp(14)));
+        LinearLayout.LayoutParams lCardLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.42f);
+        lCardLp.rightMargin = dp(14);
+        twoCol.addView(leftCard, lCardLp);
 
         // Right Card: Quick Guide & Resume Last Cast
         LinearLayout rightCard = makeInfoCard(false);
-        rightCard.setPadding(dp(28), dp(30), dp(28), dp(30));
+        rightCard.setPadding(dp(28), dp(28), dp(28), dp(28));
         rightCard.addView(makePrimaryText("从手机投屏", 20, true));
         String[] steps = {"手机与电视连接同一局域网", "在视频应用中选择投屏", "选择 CM311 TV 投屏"};
         for (int i = 0; i < steps.length; i++) {
             LinearLayout step = new LinearLayout(this);
             step.setGravity(Gravity.CENTER_VERTICAL);
-            step.setPadding(0, dp(20), 0, dp(5));
+            step.setPadding(0, dp(18), 0, dp(4));
             TextView number = makePrimaryText(String.valueOf(i + 1), 16, true);
             number.setGravity(Gravity.CENTER);
             number.setTextColor(palette.navSelectedText);
@@ -1423,8 +1496,12 @@ public class ControlCenterActivity extends Activity {
             rightCard.addView(step);
         }
         TextView keys = makeSubText("确认键暂停或继续   ·   左右键调整进度");
-        keys.setPadding(0, dp(20), 0, dp(12));
+        keys.setPadding(0, dp(18), 0, dp(14));
         rightCard.addView(keys);
+        View castDiv = makeDivider();
+        LinearLayout.LayoutParams cdlp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+        cdlp.bottomMargin = dp(12);
+        rightCard.addView(castDiv, cdlp);
         final String lastUrl = TvManagerService.getLastCastUrl();
         if (lastUrl != null && !lastUrl.isEmpty()) {
             String lastTitle = TvManagerService.getLastCastTitle();
@@ -1445,9 +1522,9 @@ public class ControlCenterActivity extends Activity {
             }), new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         } else {
-            rightCard.addView(makeTertiaryText("当前暂无历史投屏记录", 12f));
+            rightCard.addView(makeTertiaryText("当前暂无历史投屏记录", 12.5f));
         }
-        twoCol.addView(rightCard, weightLp(0.58f, 0));
+        twoCol.addView(rightCard, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.58f));
 
         contentContainer.addView(twoCol);
     }
@@ -1521,11 +1598,19 @@ public class ControlCenterActivity extends Activity {
         }), marginRight(dp(10)));
 
         final boolean bootTune = UiTheme.isBootPerfTuneEnabled(this);
-        final Button bootBtn = makeActionButton(
-                "开机自动优化: " + (bootTune ? "已开启" : "已关闭"),
-                bootTune,
-                null);
+        LinearLayout bootBtn = makeCardRow();
+        bootBtn.setPadding(dp(16), dp(11), dp(16), dp(11));
         bootBtn.setTag("sec_boot_tune_btn");
+        bootBtn.addView(makePrimaryText("开机自动优化", 14.5f, true), weightLp(1f, dp(8)));
+        TextView bootBadge = new TextView(this);
+        bootBadge.setText(bootTune ? "已开启" : "已关闭");
+        bootBadge.setTextColor(bootTune ? palette.positive : palette.textSecondary);
+        bootBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        bootBadge.setTextSize(sp(12f));
+        bootBadge.setPadding(dp(12), dp(4), dp(12), dp(4));
+        bootBadge.setBackground(UiTheme.createBadgeDrawable(
+                bootTune ? palette.positiveSoft : palette.cardElevatedFill, dp(12)));
+        bootBtn.addView(bootBadge);
         bootBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1538,14 +1623,23 @@ public class ControlCenterActivity extends Activity {
             }
         });
         LinearLayout options = new LinearLayout(this);
-        options.addView(bootBtn, weightLp(1, dp(12)));
+        options.setPadding(0, dp(4), 0, 0);
+        options.addView(bootBtn, weightLp(1, dp(10)));
 
         final boolean autoArt = UiTheme.isAutoArtCompileEnabled(this);
-        final Button autoArtBtn = makeActionButton(
-                "新装自动ART: " + (autoArt ? "已开启" : "已关闭"),
-                autoArt,
-                null);
+        LinearLayout autoArtBtn = makeCardRow();
+        autoArtBtn.setPadding(dp(16), dp(11), dp(16), dp(11));
         autoArtBtn.setTag("sec_auto_art_btn");
+        autoArtBtn.addView(makePrimaryText("新装自动 ART", 14.5f, true), weightLp(1f, dp(8)));
+        TextView artBadge = new TextView(this);
+        artBadge.setText(autoArt ? "已开启" : "已关闭");
+        artBadge.setTextColor(autoArt ? palette.positive : palette.textSecondary);
+        artBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        artBadge.setTextSize(sp(12f));
+        artBadge.setPadding(dp(12), dp(4), dp(12), dp(4));
+        artBadge.setBackground(UiTheme.createBadgeDrawable(
+                autoArt ? palette.positiveSoft : palette.cardElevatedFill, dp(12)));
+        autoArtBtn.addView(artBadge);
         autoArtBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1567,7 +1661,7 @@ public class ControlCenterActivity extends Activity {
             }
         }), marginRight(dp(10)));
 
-        bar.addView(makeActionButton("恢复默认参数", false, new View.OnClickListener() {
+        Button resetBtn = makeActionButton("恢复默认参数", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 confirm("恢复默认参数？", "将重置已调整的内核参数。", () ->
@@ -1578,7 +1672,10 @@ public class ControlCenterActivity extends Activity {
                     }
                 }, metricVals, metricNotes));
             }
-        }));
+        });
+        resetBtn.setBackground(UiTheme.createQuietDangerButtonDrawable(palette, getResources().getDisplayMetrics().density));
+        resetBtn.setTextColor(UiTheme.createQuietDangerTextColors(palette));
+        bar.addView(resetBtn);
         contentContainer.addView(bar);
         taskStatus = makeSubText(taskMessage);
         taskStatus.setBackground(UiTheme.createStaticCard(palette, getResources().getDisplayMetrics().density, true));
@@ -1829,7 +1926,7 @@ public class ControlCenterActivity extends Activity {
                     sid == UiTheme.STYLE_MIUIX ? "柔和圆角与留白" : "色调分层与胶囊导航",
                     active ? "当前使用" : "点击切换",
                     active,
-                    sid == UiTheme.STYLE_MIUIX ? 0xFF0D84FF : 0xFF0B57D0
+                    sid == UiTheme.STYLE_MIUIX ? 0xFF38BDF8 : 0xFF818CF8
             );
             card.setTag(tag);
             card.setOnClickListener(new View.OnClickListener() {
@@ -2013,7 +2110,8 @@ public class ControlCenterActivity extends Activity {
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         View swatch = new View(this);
-        swatch.setBackground(UiTheme.createBadgeDrawable(swatchColor, dp(palette.isMaterial() ? 18 : 10)));
+        swatch.setBackground(UiTheme.createBadgeDrawable(swatchColor,
+                dp(swatchColor == 0xFF818CF8 ? 17 : 10)));
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(34), dp(34));
         slp.rightMargin = dp(14);
         card.addView(swatch, slp);

@@ -197,8 +197,13 @@ public class UnitTests {
         check(Math.abs(snap.topFreqPercent - 20.0) < 0.01, "topFreqPercent should be 20%");
         String fullScript = PerfOptimizer.buildRecommendedTuneScript();
         check(fullScript.contains("target_loads") && fullScript.contains("above_hispeed_delay"), "CPU thermal tuning missing");
+        check(fullScript.contains("hispeed_freq") && fullScript.contains("schedtune.prefer_idle"), "CPU interactive/SchedTune boost missing");
         check(fullScript.contains("min_pp") && fullScript.contains("444,8bit"), "GPU dynamic PP & 8-bit HDMI missing");
-        check(!fullScript.contains("tcp_fastopen") && !fullScript.contains("tcp_tw_reuse"), "aggressive TCP flags should not be enabled");
+        check(fullScript.contains("sdiohal_irq") && fullScript.contains("Mali_GP"), "4-core hardware IRQ split missing");
+        check(fullScript.contains("deadline") && fullScript.contains("page-cluster"), "eMMC deadline & ZRAM VM tune missing");
+        check(!fullScript.contains("tcp_fastopen") && !fullScript.contains("tcp_tw_reuse")
+                && !fullScript.contains("tcp_mtu_probing") && !fullScript.contains("rps_sock_flow_entries")
+                && !fullScript.contains("rmem_default"), "aggressive TCP/RFS flags must stay disabled");
         check(fullScript.contains("'0-3' > /dev/cpuset/top-app/cpus"), "foreground cpuset must stay unrestricted");
         System.out.println("[PASS] testPerfOptimizerParser");
     }

@@ -429,11 +429,11 @@ public final class UiTheme {
 
     public static Drawable createFocusableCard(Palette p, float density) {
         int radius = dp(density, p.isMiuix() ? 18 : 16);
-        int normalStroke = p.isMiuix() ? (p.isDark ? dp(density, 1) : dp(density, 1)) : dp(density, 1);
-        int focusStroke = dp(density, 3);
+        int normalStroke = dp(density, 1);
+        int focusStroke = dp(density, 2);
 
-        GradientDrawable focused = createShape(p.itemFocusFill, radius, focusStroke, p.isDark ? Color.WHITE : p.accent);
-        GradientDrawable selected = createShape(p.itemSelectedFill, radius, normalStroke, p.borderColor);
+        GradientDrawable focused = createShape(p.itemFocusFill, radius, focusStroke, p.isDark ? 0xF2FFFFFF : p.accent);
+        GradientDrawable selected = createShape(p.itemSelectedFill, radius, normalStroke, p.isDark ? 0x6692CCFF : p.accent);
         GradientDrawable normal = createShape(p.cardFill, radius, normalStroke, p.borderColor);
 
         StateListDrawable sld = new StateListDrawable();
@@ -483,13 +483,20 @@ public final class UiTheme {
     }
 
     public static Drawable createActionButtonDrawable(Palette p, float density, boolean tonalAccent) {
-        int radius = dp(density, p.isMaterial() ? 22 : 12);
-        int normalFill = tonalAccent ? p.accentSoft : p.btnFill;
-        int normalStroke = p.isMaterial() && !tonalAccent ? dp(density, 1) : 0;
+        int radius = dp(density, p.isMaterial() ? 22 : 14);
+        int normalFill = tonalAccent
+                ? (p.isDark ? 0x4A3A8BFF : 0x240D84FF)
+                : (p.isDark ? 0xFF233246 : p.btnFill);
+        int normalStroke = tonalAccent
+                ? dp(density, 1)
+                : (p.isDark ? dp(density, 1) : (p.isMaterial() ? dp(density, 1) : 0));
+        int normalBorder = tonalAccent
+                ? (p.isDark ? 0x997CC4FF : 0x800D84FF)
+                : (p.isDark ? 0x2BFFFFFF : p.borderColor);
 
-        GradientDrawable focused = createShape(p.btnFocusFill, radius, dp(density, 2), p.accent);
+        GradientDrawable focused = createShape(p.btnFocusFill, radius, dp(density, 2), p.isDark ? Color.WHITE : p.accent);
         GradientDrawable selected = createShape(p.navSelectedFill, radius, dp(density, 2), p.accent);
-        GradientDrawable normal = createShape(normalFill, radius, normalStroke, p.borderColor);
+        GradientDrawable normal = createShape(normalFill, radius, normalStroke, normalBorder);
 
         StateListDrawable sld = new StateListDrawable();
         sld.addState(new int[]{android.R.attr.state_focused}, focused);
@@ -498,8 +505,35 @@ public final class UiTheme {
         return sld;
     }
 
+    public static Drawable createQuietDangerButtonDrawable(Palette p, float density) {
+        int radius = dp(density, p.isMaterial() ? 22 : 14);
+        GradientDrawable focused = createShape(p.isDark ? 0xFFFEE2E2 : p.danger, radius, dp(density, 2), p.danger);
+        GradientDrawable normal = createShape(
+                p.isDark ? 0x24FF453A : 0x16E03126, radius, dp(density, 1),
+                p.isDark ? 0x66FF8B84 : 0x66E03126);
+        StateListDrawable sld = new StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_focused}, focused);
+        sld.addState(new int[]{}, normal);
+        return sld;
+    }
+
+    public static ColorStateList createQuietDangerTextColors(Palette p) {
+        return new ColorStateList(
+                new int[][]{
+                        new int[]{android.R.attr.state_focused},
+                        new int[]{}
+                },
+                new int[]{
+                        p.isDark ? 0xFF7F1D1D : Color.WHITE,
+                        p.danger
+                }
+        );
+    }
+
     public static ColorStateList createActionButtonTextColors(Palette p, boolean tonalAccent) {
-        int defColor = tonalAccent ? p.navSelectedText : p.textPrimary;
+        int defColor = tonalAccent
+                ? (p.isDark ? 0xFFE3F2FF : p.navSelectedText)
+                : p.textPrimary;
         return new ColorStateList(
                 new int[][]{
                         new int[]{android.R.attr.state_focused},

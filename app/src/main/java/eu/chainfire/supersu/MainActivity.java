@@ -207,6 +207,7 @@ public class MainActivity extends Activity {
         } else {
             wallpaperView.setImageDrawable(UiTheme.sceneWallpaperDrawable(index));
         }
+        updateClock();
     }
 
     private Bitmap photo;
@@ -424,7 +425,17 @@ public class MainActivity extends Activity {
     private TextView overlayClockTv;
     private TextView overlayDateTv;
     private TextView overlayVolTv;
+    private View overlayVolFill;
+    private TextView overlayWallpaperMetaTv;
+    private TextView extraCountTv;
     private TextView overlayStatusTv;
+    private ImageView overlayNetIconView;
+    private NetworkIcon overlayNetIcon;
+    private ImageView heroNetIconView;
+    private NetworkIcon heroNetIcon;
+    private final java.util.concurrent.atomic.AtomicBoolean netRefreshInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile NetworkIcon.Status lastNetStatus;
+    private volatile String lastLocalIp = "";
     private LauncherAppStore.AppItem focusedApp;
     private boolean receiversRegistered = false;
 
@@ -435,6 +446,9 @@ public class MainActivity extends Activity {
             String act = intent.getAction();
             if (Intent.ACTION_TIME_TICK.equals(act) || Intent.ACTION_TIME_CHANGED.equals(act)) {
                 updateClock();
+            } else if (android.net.ConnectivityManager.CONNECTIVITY_ACTION.equals(act)
+                    || android.net.wifi.WifiManager.RSSI_CHANGED_ACTION.equals(act)) {
+                updateNetworkIcons();
             } else if (Intent.ACTION_PACKAGE_ADDED.equals(act)
                     || Intent.ACTION_PACKAGE_REMOVED.equals(act)
                     || Intent.ACTION_PACKAGE_CHANGED.equals(act)) {
@@ -578,6 +592,8 @@ public class MainActivity extends Activity {
         IntentFilter timeFilter = new IntentFilter();
         timeFilter.addAction(Intent.ACTION_TIME_TICK);
         timeFilter.addAction(Intent.ACTION_TIME_CHANGED);
+        timeFilter.addAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION);
+        timeFilter.addAction(android.net.wifi.WifiManager.RSSI_CHANGED_ACTION);
         registerReceiver(systemReceiver, timeFilter);
 
         IntentFilter pkgFilter = new IntentFilter();
@@ -631,29 +647,44 @@ public class MainActivity extends Activity {
         // Top row: Clock + Control Center icon
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
-        topRow.setGravity(Gravity.TOP);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         LinearLayout clockCol = new LinearLayout(this);
         clockCol.setOrientation(LinearLayout.VERTICAL);
 
         dateTv = new TextView(this);
-        dateTv.setTextColor(0xE6FFFFFF);
+        dateTv.setTextColor(0xE8FFFFFF);
         dateTv.setTextSize(sp(15));
+        dateTv.setLetterSpacing(0.03f);
         clockCol.addView(dateTv);
 
         clockTv = new TextView(this);
         clockTv.setTextColor(Color.WHITE);
         clockTv.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-        clockTv.setTextSize(sp(72));
+        clockTv.setTextSize(sp(74));
         clockTv.setIncludeFontPadding(false);
         clockCol.addView(clockTv);
-
-
 
         topRow.addView(clockCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         // Top-right minimalist Control Center trigger (like Aerial's top-right toggle)
         topRow.setClipChildren(false);
+        LinearLayout netChip = new LinearLayout(this);
+        netChip.setGravity(Gravity.CENTER);
+        netChip.setPadding(dp(11), dp(10), dp(11), dp(10));
+        GradientDrawable netBg = new GradientDrawable();
+        netBg.setCornerRadius(dp(24));
+        netBg.setColor(0x7A0C1626);
+        netBg.setStroke(dp(1), 0x33FFFFFF);
+        netChip.setBackground(netBg);
+        heroNetIcon = new NetworkIcon(dp(20), Color.WHITE);
+        heroNetIconView = new ImageView(this);
+        heroNetIconView.setImageDrawable(heroNetIcon);
+        netChip.addView(heroNetIconView, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        LinearLayout.LayoutParams netLp = new LinearLayout.LayoutParams(-2, -2);
+        netLp.rightMargin = dp(10);
+        topRow.addView(netChip, netLp);
+
         transferShortcut = buildTopControlTrigger(3, "传文件", ControlCenterActivity.TAB_TRANSFER);
         perfShortcut = buildTopControlTrigger(5, "性能", ControlCenterActivity.TAB_SECURITY);
         for (View chip : new View[]{transferShortcut, perfShortcut}) {
@@ -679,26 +710,26 @@ public class MainActivity extends Activity {
         selection.setSingleLine(true);
         selection.setEllipsize(TextUtils.TruncateAt.END);
         selection.setTextColor(Color.WHITE);
-        selection.setTextSize(sp(20));
+        selection.setTextSize(sp(19));
         selection.setGravity(Gravity.CENTER);
         selection.setTypeface(Typeface.DEFAULT_BOLD);
-        selection.setBackground(UiTheme.createBadgeDrawable(0xC00B1627, dp(21)));
-        selection.setPadding(dp(18), dp(5), dp(18), dp(5));
+        selection.setBackground(UiTheme.createBadgeDrawable(0xB8091220, dp(20)));
+        selection.setPadding(dp(20), dp(6), dp(20), dp(6));
         LinearLayout.LayoutParams selLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         selLp.gravity = Gravity.CENTER_HORIZONTAL;
         hero.addView(selection, selLp);
         View labelGap = new View(this);
-        hero.addView(labelGap, new LinearLayout.LayoutParams(-1, dp(12)));
+        hero.addView(labelGap, new LinearLayout.LayoutParams(-1, dp(14)));
         LinearLayout glassDock = new LinearLayout(this);
         glassDock.setOrientation(LinearLayout.VERTICAL);
-        glassDock.setPadding(dp(22), dp(18), dp(22), dp(18));
+        glassDock.setPadding(dp(24), dp(20), dp(24), dp(20));
         glassDock.setClipChildren(false);
         glassDock.setClipToPadding(false);
         GradientDrawable dockBg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x9C28394E, 0xCE0B1424});
-        dockBg.setCornerRadius(dp(32));
-        dockBg.setStroke(dp(1), 0x50FFFFFF);
+                new int[]{0x7A243449, 0xB80A1220});
+        dockBg.setCornerRadius(dp(34));
+        dockBg.setStroke(dp(1), 0x38FFFFFF);
         glassDock.setBackground(dockBg);
 
         dockRow = new LinearLayout(this);
@@ -713,28 +744,55 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView hint = dockHint = new TextView(this);
-        hint.setText("↓  更多应用       ·       长按确认键调整位置");
-        hint.setTextSize(sp(14));
-        hint.setTextColor(0xDDFFFFFF);
+        hint.setText("↓  全部应用    ·    长按确认键整理");
+        hint.setTextSize(sp(13));
+        hint.setLetterSpacing(0.04f);
+        hint.setTextColor(0xC9FFFFFF);
         hint.setGravity(Gravity.CENTER);
-        hint.setPadding(0, dp(14), 0, 0);
+        hint.setPadding(0, dp(12), 0, 0);
         hero.addView(hint);
         page.addView(hero, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, screenH));
 
-        // === BELOW-THE-FOLD: Remaining Apps Grid (revealed smoothly when pressing Down) ===
+        // === BELOW-THE-FOLD: Remaining Apps Grid (translucent frosted scrim over live wallpaper) ===
         extraSection = new LinearLayout(this);
         extraSection.setOrientation(LinearLayout.VERTICAL);
-        extraSection.setPadding(dp(60), dp(48), dp(60), dp(42));
+        extraSection.setPadding(dp(64), dp(46), dp(64), dp(42));
         extraSection.setMinimumHeight(screenH);
-        extraSection.setBackgroundColor(0xFF0B1320);
+        GradientDrawable extraBg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xB807101E, 0xE8060C17});
+        extraSection.setBackground(extraBg);
+
+        LinearLayout extraHeader = new LinearLayout(this);
+        extraHeader.setOrientation(LinearLayout.HORIZONTAL);
+        extraHeader.setGravity(Gravity.CENTER_VERTICAL);
+        extraHeader.setPadding(0, 0, 0, dp(30));
+
         TextView library = new TextView(this);
         library.setText("更多应用");
         library.setTextSize(sp(28));
         library.setTextColor(Color.WHITE);
         library.setTypeface(Typeface.DEFAULT_BOLD);
-        library.setPadding(0, 0, 0, dp(34));
-        extraSection.addView(library);
+        extraHeader.addView(library);
+
+        extraCountTv = new TextView(this);
+        extraCountTv.setTextSize(sp(13));
+        extraCountTv.setTextColor(0xCCF0F6FF);
+        extraCountTv.setBackground(UiTheme.createBadgeDrawable(0x26FFFFFF, dp(12)));
+        extraCountTv.setPadding(dp(11), dp(4), dp(11), dp(4));
+        LinearLayout.LayoutParams eclp = new LinearLayout.LayoutParams(-2, -2);
+        eclp.leftMargin = dp(14);
+        extraHeader.addView(extraCountTv, eclp);
+
+        View extraSpacer = new View(this);
+        extraHeader.addView(extraSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView backHint = new TextView(this);
+        backHint.setText("↑  返回桌面");
+        backHint.setTextSize(sp(13));
+        backHint.setTextColor(0xAAFFFFFF);
+        extraHeader.addView(backHint);
+        extraSection.addView(extraHeader);
         extraSection.setClipChildren(false);
         extraSection.setClipToPadding(false);
 
@@ -780,19 +838,19 @@ public class MainActivity extends Activity {
         final LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(14), dp(9), dp(14), dp(9));
+        pill.setPadding(dp(16), dp(10), dp(16), dp(10));
         pill.setFocusable(true);
         pill.setClickable(true);
 
         GradientDrawable normal = new GradientDrawable();
-        normal.setCornerRadius(dp(22));
-        normal.setColor(0x990F1B2D);
-        normal.setStroke(dp(1), 0x3DFFFFFF);
+        normal.setCornerRadius(dp(24));
+        normal.setColor(0x7A0C1626);
+        normal.setStroke(dp(1), 0x33FFFFFF);
 
         GradientDrawable focused = new GradientDrawable();
-        focused.setCornerRadius(dp(22));
-        focused.setColor(0xF2FFFFFF);
-        focused.setStroke(dp(2), Color.WHITE);
+        focused.setCornerRadius(dp(24));
+        focused.setColor(0xF5FFFFFF);
+        focused.setStroke(dp(1.5f), Color.WHITE);
 
         StateListDrawable bg = new StateListDrawable();
         bg.addState(new int[]{android.R.attr.state_focused}, focused);
@@ -912,17 +970,41 @@ public class MainActivity extends Activity {
         }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         panel.addView(iconRow);
 
-        // Volume quick row
+        View panelDiv = new View(this);
+        panelDiv.setBackgroundColor(0x1FFFFFFF);
+        LinearLayout.LayoutParams pdlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+        pdlp.bottomMargin = dp(16);
+        panel.addView(panelDiv, pdlp);
+
+        // Volume quick row with live horizontal meter
         LinearLayout volRow = makeOverlayRow();
+        volRow.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout volTop = new LinearLayout(this);
+        volTop.setOrientation(LinearLayout.HORIZONTAL);
+        volTop.setGravity(Gravity.CENTER_VERTICAL);
         overlayVolTv = new TextView(this);
         overlayVolTv.setTextColor(Color.WHITE);
         overlayVolTv.setTextSize(sp(14));
-        volRow.addView(overlayVolTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        volTop.addView(overlayVolTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         TextView volHint = new TextView(this);
         volHint.setText("左右键调节");
         volHint.setTextColor(0x99FFFFFF);
         volHint.setTextSize(sp(12));
-        volRow.addView(volHint);
+        volTop.addView(volHint);
+        volRow.addView(volTop, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        android.widget.FrameLayout volTrack = new android.widget.FrameLayout(this);
+        volTrack.setBackground(UiTheme.createBadgeDrawable(0x28FFFFFF, dp(4)));
+        overlayVolFill = new View(this);
+        overlayVolFill.setBackground(UiTheme.createBadgeDrawable(0xFF7EC8FF, dp(4)));
+        volTrack.addView(overlayVolFill, new android.widget.FrameLayout.LayoutParams(0, dp(6)));
+        LinearLayout.LayoutParams vtlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
+        vtlp.topMargin = dp(9);
+        volRow.addView(volTrack, vtlp);
+
         volRow.setOnKeyListener(new View.OnKeyListener() {
             @Override
             public boolean onKey(View v, int keyCode, KeyEvent event) {
@@ -943,14 +1025,34 @@ public class MainActivity extends Activity {
         });
         panel.addView(volRow);
 
-        // Switch Bing Daily Wallpaper
-        panel.addView(makeOverlayTextAction("壁纸与时钟", new View.OnClickListener() {
+        // Switch Bing Daily Wallpaper (with subtle current photo name)
+        LinearLayout wallRow = makeOverlayRow();
+        TextView wallTitle = new TextView(this);
+        wallTitle.setText("壁纸与时钟");
+        wallTitle.setTextColor(Color.WHITE);
+        wallTitle.setTextSize(sp(14));
+        wallRow.addView(wallTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        overlayWallpaperMetaTv = new TextView(this);
+        overlayWallpaperMetaTv.setTextColor(0x99FFFFFF);
+        overlayWallpaperMetaTv.setTextSize(sp(12));
+        overlayWallpaperMetaTv.setSingleLine(true);
+        overlayWallpaperMetaTv.setEllipsize(TextUtils.TruncateAt.END);
+        overlayWallpaperMetaTv.setMaxWidth(dp(150));
+        overlayWallpaperMetaTv.setPadding(0, 0, dp(8), 0);
+        wallRow.addView(overlayWallpaperMetaTv);
+        TextView wallArrow = new TextView(this);
+        wallArrow.setText("›");
+        wallArrow.setTextColor(0x99FFFFFF);
+        wallArrow.setTextSize(sp(16));
+        wallRow.addView(wallArrow);
+        wallRow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 hideControlOverlay();
                 wallpaperCenter();
             }
-        }));
+        });
+        panel.addView(wallRow);
 
         // Root & Performance Manager
         panel.addView(makeOverlayTextAction("权限管理与审计", new View.OnClickListener() {
@@ -982,11 +1084,21 @@ public class MainActivity extends Activity {
             }
         }));
 
+        LinearLayout overlayFoot = new LinearLayout(this);
+        overlayFoot.setOrientation(LinearLayout.HORIZONTAL);
+        overlayFoot.setGravity(Gravity.CENTER_VERTICAL);
+        overlayFoot.setPadding(dp(4), dp(12), 0, 0);
+        overlayNetIcon = new NetworkIcon(dp(16), 0xB3FFFFFF);
+        overlayNetIconView = new ImageView(this);
+        overlayNetIconView.setImageDrawable(overlayNetIcon);
+        LinearLayout.LayoutParams onilp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        onilp.rightMargin = dp(8);
+        overlayFoot.addView(overlayNetIconView, onilp);
         overlayStatusTv = new TextView(this);
-        overlayStatusTv.setTextColor(0x99FFFFFF);
+        overlayStatusTv.setTextColor(0xB3FFFFFF);
         overlayStatusTv.setTextSize(sp(12));
-        overlayStatusTv.setPadding(dp(4), dp(12), 0, 0);
-        panel.addView(overlayStatusTv);
+        overlayFoot.addView(overlayStatusTv);
+        panel.addView(overlayFoot);
 
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(dp(390), FrameLayout.LayoutParams.WRAP_CONTENT);
         plp.gravity = Gravity.TOP | Gravity.END;
@@ -1138,20 +1250,93 @@ public class MainActivity extends Activity {
         if (overlayVolTv != null) {
             AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             int cur = am != null ? am.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
-            int max = am != null ? am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) : 15;
+            int max = am != null ? Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)) : 15;
             overlayVolTv.setText("媒体音量  " + cur + " / " + max);
+            if (overlayVolFill != null) {
+                final float ratio = Math.min(1f, Math.max(0f, (float) cur / max));
+                final View parent = (View) overlayVolFill.getParent();
+                Runnable applyWidth = () -> {
+                    if (parent == null || overlayVolFill == null) return;
+                    int total = parent.getWidth();
+                    if (total > 0) {
+                        android.view.ViewGroup.LayoutParams lp = overlayVolFill.getLayoutParams();
+                        lp.width = Math.max(cur > 0 ? dp(6) : 0, Math.round(total * ratio));
+                        overlayVolFill.setLayoutParams(lp);
+                    }
+                };
+                if (parent != null && parent.getWidth() > 0) applyWidth.run();
+                else if (parent != null) parent.post(applyWidth);
+            }
+        }
+        if (overlayWallpaperMetaTv != null) {
+            String[] names = {"必应风景", "深海青", "暮光橙", "午夜蓝"};
+            int sc = scene();
+            if (sc == 0) {
+                String bt = WallpaperStore.getCurrentTitle(this);
+                overlayWallpaperMetaTv.setText(bt == null || bt.isEmpty() ? names[0] : bt);
+            } else {
+                overlayWallpaperMetaTv.setText(names[Math.min(names.length - 1, Math.max(0, sc))]);
+            }
+        }
+        updateNetworkIcons();
+    }
+
+    private void applyNetworkIconsUi(NetworkIcon.Status st, String ip) {
+        if (st == null || isFinishing() || isDestroyed()) return;
+        int heroColor = st.isConnected() ? Color.WHITE : 0xFFFFB469;
+        if (heroNetIcon != null) {
+            heroNetIcon.update(st, heroColor);
+        }
+        if (overlayNetIcon != null) {
+            overlayNetIcon.update(st, st.isConnected() ? 0xFF74E2AF : 0xFFFFB469);
         }
         if (overlayStatusTv != null) {
-            String ip = RootPolicyManager.getLocalIpv4();
-            overlayStatusTv.setText(ip.startsWith("127.") ? "未连接局域网" : "局域网   ·   " + ip);
+            overlayStatusTv.setText(!st.isConnected() || ip == null || ip.startsWith("127.") || "0.0.0.0".equals(ip)
+                    ? "未连接局域网"
+                    : (st.label + "   ·   " + ip));
         }
+    }
+
+    private void updateNetworkIcons() {
+        NetworkIcon.Status cached = lastNetStatus;
+        if (cached != null) {
+            applyNetworkIconsUi(cached, lastLocalIp);
+        }
+        if (!netRefreshInFlight.compareAndSet(false, true)) return;
+        ioPool.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final NetworkIcon.Status st = NetworkIcon.queryStatus(MainActivity.this);
+                    final String ip = st.isConnected() ? RootPolicyManager.getLocalIpv4() : "";
+                    lastNetStatus = st;
+                    lastLocalIp = ip;
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            applyNetworkIconsUi(st, ip);
+                        }
+                    });
+                } catch (Exception ignored) {
+                } finally {
+                    netRefreshInFlight.set(false);
+                }
+            }
+        });
     }
 
     private void updateClock() {
         if (clockTv == null || dateTv == null) return;
+        updateNetworkIcons();
         Date now = new Date();
         clockTv.setText(new SimpleDateFormat("HH:mm", Locale.US).format(now));
-        dateTv.setText(new SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(now));
+        String baseDate = new SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(now);
+        if (scene() == 0) {
+            String title = WallpaperStore.getCurrentTitle(this);
+            dateTv.setText(title == null || title.isEmpty() ? baseDate : (baseDate + "   ·   " + title));
+        } else {
+            dateTv.setText(baseDate);
+        }
         if (ambient != null && ambient.isShown()) {
             ambientTime.setText(clockTv.getText());
             ambientDate.setText(dateTv.getText());
@@ -1280,9 +1465,14 @@ public class MainActivity extends Activity {
         }
 
         int totalExtra = dockCount == 0 ? 0 : rest.size() + 1;
-        // Keep small libraries balanced without changing the five home shortcuts.
+        // Keep small libraries balanced with crisp ~2:1 card proportions instead of overly wide slabs.
         gridColumns = totalExtra <= 3 || totalExtra == 6 ? 3 :
                 totalExtra == 4 || totalExtra == 7 || totalExtra == 8 || totalExtra == 11 || totalExtra == 12 ? 4 : 5;
+        int sidePad = gridColumns == 3 ? dp(128) : dp(64);
+        extraSection.setPadding(sidePad, dp(48), sidePad, dp(42));
+        if (extraCountTv != null) {
+            extraCountTv.setText(totalExtra + " 项");
+        }
         LinearLayout row = null;
         for (int i = 0; i < totalExtra; i++) {
             if (i % gridColumns == 0) {
@@ -1498,12 +1688,12 @@ public class MainActivity extends Activity {
         int lit = Color.rgb(39 + r * 77 / 100, 52 + g * 76 / 100, 68 + b * 72 / 100);
         GradientDrawable normal = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR, new int[]{top, bottom});
-        normal.setCornerRadius(dp(21));
-        normal.setStroke(dp(1), 0x44FFFFFF);
+        normal.setCornerRadius(dp(22));
+        normal.setStroke(dp(1), 0x38FFFFFF);
         GradientDrawable focused = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR, new int[]{lit, top, bottom});
-        focused.setCornerRadius(dp(21));
-        focused.setStroke(dp(3), Color.WHITE);
+        focused.setCornerRadius(dp(22));
+        focused.setStroke(dp(2.5f), 0xF5FFFFFF);
 
         StateListDrawable sld = new StateListDrawable();
         sld.addState(new int[]{android.R.attr.state_selected}, focused);
